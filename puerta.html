@@ -1,0 +1,18 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Oldjager | Puerta</title>
+<style>body{background:#0b0805;color:#fff;font:18px system-ui;max-width:440px;margin:auto;padding:16px;text-align:center}input,button{width:100%;box-sizing:border-box;padding:12px;margin:6px 0;font:inherit}#res{font-size:1.5rem;padding:20px;border-radius:12px}[hidden]{display:none}</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script></head><body>
+<h1>Control de puerta</h1><form id="login"><input id="mail" type="email" placeholder="Email" required><input id="pass" type="password" placeholder="Contraseña" required><button>Ingresar</button></form>
+<div id="res" role="status"></div><div id="cam"></div><div id="cuenta"></div>
+<script type="module">
+import{initializeApp}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";import{getAuth,signInWithEmailAndPassword,onAuthStateChanged}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";import{getFirestore,doc,runTransaction,collection,onSnapshot}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const app=initializeApp({apiKey:"AIzaSyDT08JCfuo8Hw3AJR3tunEXzspvhzEm-0U",authDomain:"oldjager-57bb3.firebaseapp.com",projectId:"oldjager-57bb3",storageBucket:"oldjager-57bb3.firebasestorage.app",messagingSenderId:"306302124033",appId:"1:306302124033:web:97e6c5cdc9e0955c4a8000"});
+const auth=getAuth(app),db=getFirestore(app),$=i=>document.getElementById(i),ver=(t,c)=>{$('res').textContent=t;$('res').style.background=c};
+$('login').onsubmit=e=>{e.preventDefault();signInWithEmailAndPassword(auth,$('mail').value,$('pass').value).catch(()=>ver('Datos incorrectos','#a11'))};
+let ocupado=false,on=false;
+onAuthStateChanged(auth,u=>{if(!u||on)return;on=true;$('login').hidden=true;
+onSnapshot(collection(db,'entradas'),s=>{const g={},ayer=new Date(Date.now()-864e5).toLocaleDateString('sv');s.forEach(x=>{const d=x.data();if(d.fecha<ayer)return;const k=d.titulo+' ('+d.fecha+')';g[k]??=[0,0];g[k][1]++;if(d.usada)g[k][0]++});
+$('cuenta').replaceChildren(...Object.entries(g).map(([k,v])=>{const p=document.createElement('p');p.textContent=k+': ingresaron '+v[0]+' de '+v[1];return p}))});
+new Html5Qrcode('cam').start({facingMode:'environment'},{fps:10,qrbox:250},async id=>{if(ocupado)return;ocupado=true;
+try{const r=await runTransaction(db,async t=>{const ref=doc(db,'entradas',id),d=(await t.get(ref)).data();if(!d)return['ENTRADA FALSA','#a11'];if(d.usada)return['YA FUE USADA: '+d.nombre,'#a11'];t.update(ref,{usada:true,ingreso:Date.now()});return['PASA: '+d.nombre+' · '+d.titulo+' · '+d.fecha,'#173f1f']});ver(...r)}
+catch(e){ver('No se pudo verificar','#a60')}setTimeout(()=>{ocupado=false},3000)}).catch(()=>ver('No se pudo abrir la cámara','#a11'))});
+</script></body></html>

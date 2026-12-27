@@ -1,0 +1,31 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Oldjager | Cargar artistas</title>
+<style>body{background:#0b0805;color:#f7f3ea;font:17px system-ui;max-width:480px;margin:auto;padding:20px}h1{color:#ffd36b}input,textarea,button{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:12px;border-radius:12px;border:1px solid #e8a62e;font:inherit}button{background:#e8a62e;color:#140d02;font-weight:700;cursor:pointer}li{display:flex;gap:10px;align-items:center}li button{width:auto;flex:none;padding:8px 10px}li span{flex:1}li img{width:56px;height:56px;object-fit:cover;border-radius:8px}ul{padding:0}[hidden]{display:none}</style></head><body>
+<h1>Oldjager: artistas</h1><p id="msg" role="status"></p>
+<form id="login"><input id="mail" type="email" placeholder="Email" required><input id="pass" type="password" placeholder="Contraseña" required><button>Ingresar</button></form>
+<main id="panel" hidden><form id="alta"><input id="titulo" placeholder="Título (Tocan Los Continuados)" required maxlength="80"><textarea id="desc" placeholder="No te pierdas el viernes 25" required maxlength="300"></textarea><input id="fecha" type="date" required><input id="precio" type="number" min="0" placeholder="Precio de la entrada ($)" required><input id="cupo" type="number" min="1" placeholder="Cantidad de entradas" required><input id="foto" type="file" accept="image/*" required><button id="ok">Publicar artista</button><button type="button" id="cancel" hidden>Cancelar edición</button></form><p><a href="puerta.html" style="color:#ffd36b">Abrir lector de la puerta</a></p><h2>Mis eventos</h2><ul id="lista"></ul></main>
+<script type="module">
+import{initializeApp}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";import{getAuth,signInWithEmailAndPassword,onAuthStateChanged}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import{getFirestore,collection,addDoc,updateDoc,deleteDoc,doc,onSnapshot}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const app=initializeApp({apiKey:"AIzaSyDT08JCfuo8Hw3AJR3tunEXzspvhzEm-0U",authDomain:"oldjager-57bb3.firebaseapp.com",projectId:"oldjager-57bb3",storageBucket:"oldjager-57bb3.firebasestorage.app",messagingSenderId:"306302124033",appId:"1:306302124033:web:97e6c5cdc9e0955c4a8000"});
+const auth=getAuth(app),col=collection(getFirestore(app),'eventos'),$=id=>document.getElementById(id),say=t=>$('msg').textContent=t;
+$('login').onsubmit=e=>{e.preventDefault();signInWithEmailAndPassword(auth,$('mail').value,$('pass').value).catch(()=>say('Email o contraseña incorrectos'))};
+onAuthStateChanged(auth,u=>{if(!u)return;$('login').hidden=true;$('panel').hidden=false;say('Tu UID: '+u.uid);
+const evs={};let ent=[],stock={};const db=getFirestore(app);
+function stats(){document.querySelectorAll('#lista small').forEach(x=>{const id=x.dataset.id,d=evs[id],s=stock[id],m=ent.filter(e=>e.eventoId?e.eventoId===id:e.titulo===d.titulo&&e.fecha===d.fecha),v=s?.vendidas??m.length,r=Object.values(s?.reservas||{}).filter(r=>r.hasta>Date.now()).reduce((a,r)=>a+r.n,0);
+x.textContent='Vendidas '+v+' · Disponibles '+Math.max(0,(d.cupo||0)-v-r)+' · Reservadas '+r+' · Ingresaron '+m.filter(e=>e.usada).length})}
+onSnapshot(collection(db,'entradas'),s=>{ent=s.docs.map(x=>x.data());stats()},()=>say('Sin permiso para ver entradas: revisá las reglas'));
+onSnapshot(collection(db,'stock'),s=>{stock=Object.fromEntries(s.docs.map(x=>[x.id,x.data()]));stats()});setInterval(stats,20000);
+onSnapshot(col,s=>$('lista').replaceChildren(...s.docs.sort((a,b)=>b.data().creado-a.data().creado).map(x=>{const d=x.data(),el=t=>document.createElement(t),li=el('li'),i=el('img'),t=el('span'),ed=el('button'),bo=el('button');
+i.src=d.foto;i.alt='';t.textContent=d.titulo+' · '+d.fecha.split('-').reverse().join('/');ed.textContent='Editar';bo.textContent='Borrar';
+ed.onclick=()=>{editando=x.id;$('titulo').value=d.titulo;$('desc').value=d.descripcion;$('fecha').value=d.fecha;$('precio').value=d.precio??'';$('cupo').value=d.cupo??'';$('foto').value='';$('foto').required=false;$('ok').textContent='Guardar cambios';$('cancel').hidden=false;say('Editando. Elegí foto solo si querés cambiarla.');scrollTo(0,0)};
+bo.onclick=()=>{if(confirm('¿Borrar "'+d.titulo+'"?'))deleteDoc(doc(col,x.id)).then(()=>{if(editando===x.id)limpiar()}).catch(()=>say('No se pudo borrar'))};
+const st=el('small');st.dataset.id=x.id;evs[x.id]=d;t.append(el('br'),st);li.append(i,t,ed,bo);queueMicrotask(stats);return li})))});
+let editando=null;
+function limpiar(){editando=null;$('alta').reset();$('foto').required=true;$('ok').textContent='Publicar artista';$('cancel').hidden=true}
+$('cancel').onclick=()=>{limpiar();say('')};
+async function achicar(f){const i=await createImageBitmap(f),k=Math.min(1,1000/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=i.width*k;c.height=i.height*k;c.getContext('2d').drawImage(i,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.78)}
+$('alta').onsubmit=async e=>{e.preventDefault();$('ok').disabled=true;say('Guardando...');
+try{const d={titulo:$('titulo').value,descripcion:$('desc').value,fecha:$('fecha').value,precio:+$('precio').value,cupo:+$('cupo').value},f=$('foto').files[0];if(f)d.foto=await achicar(f);
+if(editando)await updateDoc(doc(col,editando),d);else await addDoc(col,{...d,creado:Date.now()});
+say(editando?'Cambios guardados':'¡Artista publicado!');limpiar()}catch(err){say('Error: '+(err.code||err.message))}$('ok').disabled=false};
+</script></body></html>

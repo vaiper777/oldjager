@@ -1,0 +1,8 @@
+Cargar en Render > Environment (nunca en el HTML ni en GitHub)
+MP_ACCESS_TOKEN=          (empezar con el de prueba)
+FIREBASE_SERVICE_ACCOUNT= (JSON completo: Firebase > Configuración > Cuentas de servicio)
+GMAIL_USER=
+GMAIL_APP_PASSWORD=       (contraseña de aplicación de Google)
+BASE_URL=                 (https://tu-server.onrender.com)
+SITE_URL=                 (dirección completa de tu página)
+SITE_ORIGIN=              (solo dominio, ej: https://oldjager.com)

@@ -6,7 +6,7 @@ const mail=nodemailer.createTransport({service:"gmail",auth:{user:E.GMAIL_USER,p
 const mp=async(path,body)=>{const r=await fetch("https://api.mercadopago.com"+path,{method:body?"POST":"GET",headers:{Authorization:"Bearer "+E.MP_ACCESS_TOKEN,"Content-Type":"application/json"},body:body&&JSON.stringify(body)});if(!r.ok)throw new Error("MP "+r.status+" "+await r.text());return r.json()};
 
 const leerStock=async(t,id)=>{const ref=db.collection("stock").doc(id);let s=(await t.get(ref)).data();
-if(!s){const q=await t.get(db.collection("ordenes").where("eventoId","==",id));s={vendidas:q.docs.map(d=>d.data()).filter(o=>o.estado!=="pendiente").reduce((a,o)=>a+o.cantidad,0)}}
+if(!s){const q=await t.get(db.collection("ordenes").where("eventoId","==",id));s={vendidas:q.docs.map(d=>d.data()).filter(o=>o.estado!=="pendiente"&&!o.invitacion).reduce((a,o)=>a+o.cantidad,0)}}
 const reservas=Object.fromEntries(Object.entries(s.reservas||{}).filter(([,r])=>r.hasta>Date.now()));return{ref,vendidas:s.vendidas||0,reservas}};
 
 app.post("/comprar",async(req,res)=>{try{
@@ -18,7 +18,7 @@ if(!ev||!(ev.precio>0)||ev.fecha<limite)return res.status(400).json({error:"Este
 const ref=db.collection("ordenes").doc();
 const rk=crypto.randomUUID(),hasta=Date.now()+15*6e4;
 const libres=await db.runTransaction(async t=>{const cupo=(await t.get(db.collection("eventos").doc(eventoId))).data()?.cupo||0;const s=await leerStock(t,eventoId);
-const mias=(await t.get(db.collection("ordenes").where("eventoId","==",eventoId))).docs.map(d=>d.data()).filter(o=>o.email.toLowerCase()===email.toLowerCase()&&(o.estado!=="pendiente"||o.creado>Date.now()-15*6e4)).reduce((a,o)=>a+o.cantidad,0);
+const mias=(await t.get(db.collection("ordenes").where("eventoId","==",eventoId))).docs.map(d=>d.data()).filter(o=>!o.invitacion&&o.email.toLowerCase()===email.toLowerCase()&&(o.estado!=="pendiente"||o.creado>Date.now()-15*6e4)).reduce((a,o)=>a+o.cantidad,0);
 if(mias+n>20)return -1;
 const l=cupo-s.vendidas-Object.values(s.reservas).reduce((a,r)=>a+r.n,0);if(n>l)return Math.max(0,l);
 s.reservas[rk]={n,hasta};t.set(s.ref,{vendidas:s.vendidas,reservas:s.reservas});t.set(ref,{rk,eventoId,titulo:ev.titulo,fecha:ev.fecha,nombre:String(nombre).slice(0,80),email,telefono:String(telefono||"").slice(0,30),cantidad:n,total:ev.precio*n,estado:"pendiente",creado:Date.now()});return null});
@@ -54,4 +54,20 @@ html:`<p>¡Gracias por tu compra! Mostrá cada QR en la puerta. Evento del ${o.f
 console.log("Entradas enviadas, orden",ref.id);await ref.update({estado:"enviada",bloqueo:0});
 await mail.sendMail({from:E.GMAIL_USER,to:E.AVISO_EMAIL||E.GMAIL_USER,subject:`Nueva venta: ${o.cantidad} entrada(s) para ${o.titulo}`,text:`Compró: ${o.nombre}\nEmail: ${o.email}\nTeléfono: ${o.telefono||"no informado"}\nEvento: ${o.titulo} (${o.fecha})\nCantidad: ${o.cantidad}\nTotal: $${o.total}`}).catch(x=>console.error("Aviso no enviado",x.message))}catch(e){await ref.update({bloqueo:0});throw e}
 res.sendStatus(200)}catch(e){console.error(e);res.sendStatus(500)}});
+const soloAdmin=async(req,res,next)=>{try{const t=await admin.auth().verifyIdToken((req.headers.authorization||"").replace("Bearer ",""));if(t.uid!==(E.ADMIN_UID||"2Y1eQp9ovxew4ilhAmgDs4Bt1IQ2"))throw 0;next()}catch{res.status(403).json({error:"Solo el administrador puede hacer esto"})}};
+async function enviarInvitacion(ref,o){const files=await Promise.all(Array.from({length:o.cantidad},async(_,i)=>({filename:`invitacion-${i+1}.png`,content:await imagenQR(ref.id+"-"+(i+1)),cid:"qr"+i})));
+await mail.sendMail({from:`"Oldjager Street Bar" <${E.GMAIL_USER}>`,to:o.email,subject:"Tu invitación: "+o.titulo,text:`Estás invitado a ${o.titulo} (${o.fecha}). Mostrá el QR en la puerta.`,
+html:`<p>¡Estás invitado! Mostrá cada QR en la puerta. Evento del ${o.fecha}.</p>`+files.map(f=>`<img src="cid:${f.cid}" width="300" alt="Invitación con QR"><br>`).join(""),attachments:files});
+await ref.update({estado:"enviada"})}
+app.get("/invitaciones",soloAdmin,async(req,res)=>{try{const q=await db.collection("ordenes").where("invitacion","==",true).get();
+res.json(q.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>b.creado-a.creado))}catch(e){console.error(e);res.status(500).json({error:"No se pudo cargar el listado"})}});
+app.post("/invitar",soloAdmin,async(req,res)=>{try{const{eventoId,nombre,email,cantidad}=req.body,n=Number(cantidad);
+if(!eventoId||!nombre||!/^\S+@\S+\.\S+$/.test(email||"")||!Number.isInteger(n)||n<1||n>20)return res.status(400).json({error:"Datos inválidos"});
+const ev=(await db.collection("eventos").doc(String(eventoId)).get()).data();if(!ev)return res.status(400).json({error:"El evento no existe"});
+const ref=db.collection("ordenes").doc(),o={invitacion:true,eventoId,titulo:ev.titulo,fecha:ev.fecha,nombre:String(nombre).slice(0,80),email,cantidad:n,total:0,estado:"creada",creado:Date.now()},b=db.batch();
+b.set(ref,o);for(let i=1;i<=n;i++)b.create(db.collection("entradas").doc(ref.id+"-"+i),{eventoId,titulo:o.titulo,fecha:o.fecha,nombre:o.nombre,invitacion:true,usada:false});await b.commit();
+try{await enviarInvitacion(ref,o)}catch(e){console.error(e);return res.status(502).json({error:"Se creó, pero el email falló. Usá Reenviar."})}
+res.json({ok:true})}catch(e){console.error(e);res.status(500).json({error:"No se pudo crear la invitación"})}});
+app.post("/reenviar",soloAdmin,async(req,res)=>{try{const ref=db.collection("ordenes").doc(String(req.body.id)),o=(await ref.get()).data();
+if(!o?.invitacion)return res.status(404).json({error:"No existe"});await enviarInvitacion(ref,o);res.json({ok:true})}catch(e){console.error(e);res.status(500).json({error:"No se pudo reenviar"})}});
 app.get("/",(q,r)=>r.send("ok"));app.listen(E.PORT||3000);

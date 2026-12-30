@@ -10,7 +10,7 @@ if(!s){const q=await t.get(db.collection("ordenes").where("eventoId","==",id));s
 const reservas=Object.fromEntries(Object.entries(s.reservas||{}).filter(([,r])=>r.hasta>Date.now()));return{ref,vendidas:s.vendidas||0,reservas}};
 
 app.post("/comprar",async(req,res)=>{try{
-const{eventoId,nombre,email,cantidad}=req.body,n=Number(cantidad);
+const{eventoId,nombre,email,cantidad,telefono}=req.body,n=Number(cantidad);
 if(!eventoId||!nombre||!/^\S+@\S+\.\S+$/.test(email||"")||!Number.isInteger(n)||n<1||n>10)return res.status(400).json({error:"Datos inválidos"});
 const ev=(await db.collection("eventos").doc(String(eventoId)).get()).data();
 const limite=new Date(Date.now()-9*36e5).toISOString().slice(0,10);
@@ -21,7 +21,7 @@ const libres=await db.runTransaction(async t=>{const cupo=(await t.get(db.collec
 const mias=(await t.get(db.collection("ordenes").where("eventoId","==",eventoId))).docs.map(d=>d.data()).filter(o=>o.email.toLowerCase()===email.toLowerCase()&&(o.estado!=="pendiente"||o.creado>Date.now()-15*6e4)).reduce((a,o)=>a+o.cantidad,0);
 if(mias+n>10)return -1;
 const l=cupo-s.vendidas-Object.values(s.reservas).reduce((a,r)=>a+r.n,0);if(n>l)return Math.max(0,l);
-s.reservas[rk]={n,hasta};t.set(s.ref,{vendidas:s.vendidas,reservas:s.reservas});t.set(ref,{rk,eventoId,titulo:ev.titulo,fecha:ev.fecha,nombre:String(nombre).slice(0,80),email,cantidad:n,total:ev.precio*n,estado:"pendiente",creado:Date.now()});return null});
+s.reservas[rk]={n,hasta};t.set(s.ref,{vendidas:s.vendidas,reservas:s.reservas});t.set(ref,{rk,eventoId,titulo:ev.titulo,fecha:ev.fecha,nombre:String(nombre).slice(0,80),email,telefono:String(telefono||"").slice(0,30),cantidad:n,total:ev.precio*n,estado:"pendiente",creado:Date.now()});return null});
 if(libres!==null)return res.status(409).json({error:libres<0?"Máximo 10 entradas por persona para cada evento (incluye pagos pendientes de los últimos 15 minutos)":libres?`Solo quedan ${libres} entradas`:"Entradas agotadas"});
 const p=await mp("/checkout/preferences",{items:[{title:"Entrada: "+ev.titulo,quantity:n,unit_price:ev.precio,currency_id:"ARS"}],payer:{email},external_reference:ref.id,notification_url:E.BASE_URL+"/webhook",back_urls:{success:E.SITE_URL,failure:E.SITE_URL,pending:E.SITE_URL},auto_return:"approved",binary_mode:true,expires:true,expiration_date_to:new Date(hasta).toISOString().replace("Z","+00:00")});
 res.json({url:p.init_point});
@@ -52,6 +52,6 @@ await mail.sendMail({from:`"Oldjager Street Bar" <${E.GMAIL_USER}>`,to:o.email,s
 text:`Tus entradas para ${o.titulo} (${o.fecha}). Mostrá cada QR en la puerta.`,
 html:`<p>¡Gracias por tu compra! Mostrá cada QR en la puerta. Evento del ${o.fecha}.</p>`+files.map(f=>`<img src="cid:${f.cid}" width="300" alt="Entrada con QR"><br>`).join(""),attachments:files});
 console.log("Entradas enviadas, orden",ref.id);await ref.update({estado:"enviada",bloqueo:0});
-await mail.sendMail({from:E.GMAIL_USER,to:E.AVISO_EMAIL||E.GMAIL_USER,subject:`Nueva venta: ${o.cantidad} entrada(s) para ${o.titulo}`,text:`Compró: ${o.nombre} (${o.email})\nCantidad: ${o.cantidad}\nTotal: $${o.total}`}).catch(x=>console.error("Aviso no enviado",x.message))}catch(e){await ref.update({bloqueo:0});throw e}
+await mail.sendMail({from:E.GMAIL_USER,to:E.AVISO_EMAIL||E.GMAIL_USER,subject:`Nueva venta: ${o.cantidad} entrada(s) para ${o.titulo}`,text:`Compró: ${o.nombre}\nEmail: ${o.email}\nTeléfono: ${o.telefono||"no informado"}\nEvento: ${o.titulo} (${o.fecha})\nCantidad: ${o.cantidad}\nTotal: $${o.total}`}).catch(x=>console.error("Aviso no enviado",x.message))}catch(e){await ref.update({bloqueo:0});throw e}
 res.sendStatus(200)}catch(e){console.error(e);res.sendStatus(500)}});
 app.get("/",(q,r)=>r.send("ok"));app.listen(E.PORT||3000);

@@ -5,6 +5,10 @@ const db=admin.firestore(),app=express();app.use(express.json(),cors({origin:E.S
 const mail=nodemailer.createTransport({service:"gmail",auth:{user:E.GMAIL_USER,pass:E.GMAIL_APP_PASSWORD}});
 const mp=async(path,body)=>{const r=await fetch("https://api.mercadopago.com"+path,{method:body?"POST":"GET",headers:{Authorization:"Bearer "+E.MP_ACCESS_TOKEN,"Content-Type":"application/json"},body:body&&JSON.stringify(body)});if(!r.ok)throw new Error("MP "+r.status+" "+await r.text());return r.json()};
 
+const leerStock=async(t,id)=>{const ref=db.collection("stock").doc(id);let s=(await t.get(ref)).data();
+if(!s){const q=await t.get(db.collection("ordenes").where("eventoId","==",id));s={vendidas:q.docs.map(d=>d.data()).filter(o=>o.estado!=="pendiente").reduce((a,o)=>a+o.cantidad,0)}}
+const reservas=Object.fromEntries(Object.entries(s.reservas||{}).filter(([,r])=>r.hasta>Date.now()));return{ref,vendidas:s.vendidas||0,reservas}};
+
 app.post("/comprar",async(req,res)=>{try{
 const{eventoId,nombre,email,cantidad}=req.body,n=Number(cantidad);
 if(!eventoId||!nombre||!/^\S+@\S+\.\S+$/.test(email||"")||!Number.isInteger(n)||n<1||n>10)return res.status(400).json({error:"Datos inválidos"});
@@ -12,8 +16,14 @@ const ev=(await db.collection("eventos").doc(String(eventoId)).get()).data();
 const limite=new Date(Date.now()-9*36e5).toISOString().slice(0,10);
 if(!ev||!(ev.precio>0)||ev.fecha<limite)return res.status(400).json({error:"Este evento no está a la venta"});
 const ref=db.collection("ordenes").doc();
-await ref.set({eventoId,titulo:ev.titulo,fecha:ev.fecha,nombre:String(nombre).slice(0,80),email,cantidad:n,total:ev.precio*n,estado:"pendiente",creado:Date.now()});
-const p=await mp("/checkout/preferences",{items:[{title:"Entrada: "+ev.titulo,quantity:n,unit_price:ev.precio,currency_id:"ARS"}],payer:{email},external_reference:ref.id,notification_url:E.BASE_URL+"/webhook",back_urls:{success:E.SITE_URL,failure:E.SITE_URL,pending:E.SITE_URL},auto_return:"approved",binary_mode:true});
+const rk=crypto.randomUUID(),hasta=Date.now()+15*6e4;
+const libres=await db.runTransaction(async t=>{const cupo=(await t.get(db.collection("eventos").doc(eventoId))).data()?.cupo||0;const s=await leerStock(t,eventoId);
+const mias=(await t.get(db.collection("ordenes").where("eventoId","==",eventoId))).docs.map(d=>d.data()).filter(o=>o.email.toLowerCase()===email.toLowerCase()&&(o.estado!=="pendiente"||o.creado>Date.now()-15*6e4)).reduce((a,o)=>a+o.cantidad,0);
+if(mias+n>10)return -1;
+const l=cupo-s.vendidas-Object.values(s.reservas).reduce((a,r)=>a+r.n,0);if(n>l)return Math.max(0,l);
+s.reservas[rk]={n,hasta};t.set(s.ref,{vendidas:s.vendidas,reservas:s.reservas});t.set(ref,{rk,eventoId,titulo:ev.titulo,fecha:ev.fecha,nombre:String(nombre).slice(0,80),email,cantidad:n,total:ev.precio*n,estado:"pendiente",creado:Date.now()});return null});
+if(libres!==null)return res.status(409).json({error:libres<0?"Máximo 10 entradas por persona para cada evento (incluye pagos pendientes de los últimos 15 minutos)":libres?`Solo quedan ${libres} entradas`:"Entradas agotadas"});
+const p=await mp("/checkout/preferences",{items:[{title:"Entrada: "+ev.titulo,quantity:n,unit_price:ev.precio,currency_id:"ARS"}],payer:{email},external_reference:ref.id,notification_url:E.BASE_URL+"/webhook",back_urls:{success:E.SITE_URL,failure:E.SITE_URL,pending:E.SITE_URL},auto_return:"approved",binary_mode:true,expires:true,expiration_date_to:new Date(hasta).toISOString().replace("Z","+00:00")});
 res.json({url:p.init_point});
 }catch(e){console.error(e);res.status(500).json({error:"No se pudo iniciar el pago"})}});
 
@@ -25,19 +35,23 @@ app.post("/webhook",async(req,res)=>{try{
 const id=req.query["data.id"]||req.body?.data?.id;
 if((req.query.type||req.body?.type)!=="payment"||!/^\d+$/.test(String(id)))return res.sendStatus(200);
 const pago=await mp("/v1/payments/"+id);
+console.log("Pago",id,pago.status);
 if(pago.status!=="approved"||!pago.external_reference)return res.sendStatus(200);
 const ref=db.collection("ordenes").doc(pago.external_reference);
 const o=await db.runTransaction(async t=>{const d=(await t.get(ref)).data();
 if(!d||d.estado==="enviada"||pago.currency_id!=="ARS"||pago.transaction_amount<d.total)return null;
 if(d.bloqueo>Date.now()-12e4)throw new Error("En proceso");
+const s=d.estado==="pendiente"?await leerStock(t,d.eventoId):null;
 const ids=Array.from({length:d.cantidad},(_,i)=>ref.id+"-"+(i+1));
-if(d.estado==="pendiente")ids.forEach(x=>t.set(db.collection("entradas").doc(x),{titulo:d.titulo,fecha:d.fecha,nombre:d.nombre,usada:false}));
+if(d.estado==="pendiente")ids.forEach(x=>t.set(db.collection("entradas").doc(x),{eventoId:d.eventoId,titulo:d.titulo,fecha:d.fecha,nombre:d.nombre,usada:false}));
+if(s){delete s.reservas[d.rk];t.set(s.ref,{vendidas:s.vendidas+d.cantidad,reservas:s.reservas})}
 t.update(ref,{estado:"pagada",pagoId:String(id),bloqueo:Date.now()});return{...d,ids}});
 if(!o)return res.sendStatus(200);
 try{const files=await Promise.all(o.ids.map(async(x,i)=>({filename:`entrada-${i+1}.png`,content:await imagenQR(x),cid:"qr"+i})));
 await mail.sendMail({from:`"Oldjager Street Bar" <${E.GMAIL_USER}>`,to:o.email,subject:"Tus entradas: "+o.titulo,
 text:`Tus entradas para ${o.titulo} (${o.fecha}). Mostrá cada QR en la puerta.`,
 html:`<p>¡Gracias por tu compra! Mostrá cada QR en la puerta. Evento del ${o.fecha}.</p>`+files.map(f=>`<img src="cid:${f.cid}" width="300" alt="Entrada con QR"><br>`).join(""),attachments:files});
-await ref.update({estado:"enviada",bloqueo:0})}catch(e){await ref.update({bloqueo:0});throw e}
+console.log("Entradas enviadas, orden",ref.id);await ref.update({estado:"enviada",bloqueo:0});
+await mail.sendMail({from:E.GMAIL_USER,to:E.AVISO_EMAIL||E.GMAIL_USER,subject:`Nueva venta: ${o.cantidad} entrada(s) para ${o.titulo}`,text:`Compró: ${o.nombre} (${o.email})\nCantidad: ${o.cantidad}\nTotal: $${o.total}`}).catch(x=>console.error("Aviso no enviado",x.message))}catch(e){await ref.update({bloqueo:0});throw e}
 res.sendStatus(200)}catch(e){console.error(e);res.sendStatus(500)}});
 app.get("/",(q,r)=>r.send("ok"));app.listen(E.PORT||3000);

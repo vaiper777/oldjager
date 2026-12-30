@@ -70,4 +70,8 @@ try{await enviarInvitacion(ref,o)}catch(e){console.error(e);return res.status(50
 res.json({ok:true})}catch(e){console.error(e);res.status(500).json({error:"No se pudo crear la invitación"})}});
 app.post("/reenviar",soloAdmin,async(req,res)=>{try{const ref=db.collection("ordenes").doc(String(req.body.id)),o=(await ref.get()).data();
 if(!o?.invitacion)return res.status(404).json({error:"No existe"});await enviarInvitacion(ref,o);res.json({ok:true})}catch(e){console.error(e);res.status(500).json({error:"No se pudo reenviar"})}});
+app.post("/borrar",soloAdmin,async(req,res)=>{try{const{id,todas}=req.body;
+const docs=todas===true?(await db.collection("ordenes").where("invitacion","==",true).get()).docs:[await db.collection("ordenes").doc(String(id)).get()];
+for(const d of docs){const o=d.data();if(!o?.invitacion)continue;const b=db.batch();for(let i=1;i<=o.cantidad;i++)b.delete(db.collection("entradas").doc(d.id+"-"+i));b.delete(d.ref);await b.commit()}
+res.json({ok:true})}catch(e){console.error(e);res.status(500).json({error:"No se pudo borrar"})}});
 app.get("/",(q,r)=>r.send("ok"));app.listen(E.PORT||3000);

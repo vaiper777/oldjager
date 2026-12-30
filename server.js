@@ -11,7 +11,7 @@ const reservas=Object.fromEntries(Object.entries(s.reservas||{}).filter(([,r])=>
 
 app.post("/comprar",async(req,res)=>{try{
 const{eventoId,nombre,email,cantidad,telefono}=req.body,n=Number(cantidad);
-if(!eventoId||!nombre||!/^\S+@\S+\.\S+$/.test(email||"")||!Number.isInteger(n)||n<1||n>10)return res.status(400).json({error:"Datos inválidos"});
+if(!eventoId||!nombre||!/^\S+@\S+\.\S+$/.test(email||"")||!Number.isInteger(n)||n<1||n>20)return res.status(400).json({error:"Datos inválidos"});
 const ev=(await db.collection("eventos").doc(String(eventoId)).get()).data();
 const limite=new Date(Date.now()-9*36e5).toISOString().slice(0,10);
 if(!ev||!(ev.precio>0)||ev.fecha<limite)return res.status(400).json({error:"Este evento no está a la venta"});
@@ -19,10 +19,10 @@ const ref=db.collection("ordenes").doc();
 const rk=crypto.randomUUID(),hasta=Date.now()+15*6e4;
 const libres=await db.runTransaction(async t=>{const cupo=(await t.get(db.collection("eventos").doc(eventoId))).data()?.cupo||0;const s=await leerStock(t,eventoId);
 const mias=(await t.get(db.collection("ordenes").where("eventoId","==",eventoId))).docs.map(d=>d.data()).filter(o=>o.email.toLowerCase()===email.toLowerCase()&&(o.estado!=="pendiente"||o.creado>Date.now()-15*6e4)).reduce((a,o)=>a+o.cantidad,0);
-if(mias+n>10)return -1;
+if(mias+n>20)return -1;
 const l=cupo-s.vendidas-Object.values(s.reservas).reduce((a,r)=>a+r.n,0);if(n>l)return Math.max(0,l);
 s.reservas[rk]={n,hasta};t.set(s.ref,{vendidas:s.vendidas,reservas:s.reservas});t.set(ref,{rk,eventoId,titulo:ev.titulo,fecha:ev.fecha,nombre:String(nombre).slice(0,80),email,telefono:String(telefono||"").slice(0,30),cantidad:n,total:ev.precio*n,estado:"pendiente",creado:Date.now()});return null});
-if(libres!==null)return res.status(409).json({error:libres<0?"Máximo 10 entradas por persona para cada evento (incluye pagos pendientes de los últimos 15 minutos)":libres?`Solo quedan ${libres} entradas`:"Entradas agotadas"});
+if(libres!==null)return res.status(409).json({error:libres<0?"Máximo 20 entradas por persona para cada evento (incluye pagos pendientes de los últimos 15 minutos)":libres?`Solo quedan ${libres} entradas`:"Entradas agotadas"});
 const p=await mp("/checkout/preferences",{items:[{title:"Entrada: "+ev.titulo,quantity:n,unit_price:ev.precio,currency_id:"ARS"}],payer:{email},external_reference:ref.id,notification_url:E.BASE_URL+"/webhook",back_urls:{success:E.SITE_URL,failure:E.SITE_URL,pending:E.SITE_URL},auto_return:"approved",binary_mode:true,expires:true,expiration_date_to:new Date(hasta).toISOString().replace("Z","+00:00")});
 res.json({url:p.init_point});
 }catch(e){console.error(e);res.status(500).json({error:"No se pudo iniciar el pago"})}});
